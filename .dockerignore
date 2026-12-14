@@ -1,0 +1,6 @@
+# Fichiers a ne PAS copier dans l'image
+.env
+venv
+logs
+__pycache__
+.pytest_cache

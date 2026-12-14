@@ -1,0 +1,10 @@
+# Secret Sentinel Hub : ne JAMAIS envoyer sur GitHub
+.env
+
+# Environnement virtuel Python (recréé avec pip install -r requirements.txt)
+venv/
+
+# Fichiers générés automatiquement
+logs/
+__pycache__/
+.pytest_cache/

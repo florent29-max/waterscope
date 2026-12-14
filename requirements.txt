@@ -1,0 +1,10 @@
+requests
+elasticsearch>=8,<9
+python-dotenv
+pytest
+fastapi
+uvicorn
+httpx
+streamlit
+pandas
+scikit-learn
