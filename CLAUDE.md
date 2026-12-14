@@ -188,6 +188,13 @@ Mois 4 :
   Attention : le 2026-12-14 le port 8000 était occupé par un autre projet (« AeroSafe ») → le tableau de bord
   affichait « Aucune donnée » ; arrêter l'autre serveur avant `uvicorn main:app --reload`.
   Suite : 18d (bonus) comparaison entre lacs, mise à jour de la présentation.
+Rendu final (pas d'oral, à envoyer le 2026-12-15 au soir) : lien GitHub, vidéo (lancement, fonctionnement, résultats),
+rapport d'expérience (difficultés, compréhension), wiki.
+- Rendu 1 ✅ (2026-12-14) dépôt **public** https://github.com/florent29-max/waterscope (branche main, wiki activé).
+  `.gitignore` : .env, venv/, logs/, __pycache__/, .pytest_cache/ ; `README.md` (présentation, installation, lancement,
+  endpoints, tests). Connexion via `gh auth login`. Vérifié : `.env` absent du dépôt en ligne.
+  Pour envoyer une modification : `git add -A && git commit -m "message" && git push`.
+  Reste : wiki, rapport d'expérience (écrit par l'étudiant), vidéo (en dernier).
 - Question avancée à choisir parmi : 6 volume via bathymétrie, 8 détection d'anomalies par ML
   (vs son propre historique ou vs les autres lacs), 9 corrélation précipitations (API météo) / surface.
 - Améliorations possibles : champ `region` par lac, ingestion planifiée, contours exacts des lacs
