@@ -40,7 +40,9 @@ tableau = pd.DataFrame(serie)
 tableau["date"] = pd.to_datetime(tableau["date"])
 
 st.subheader("Évolution de la surface d'eau")
-st.line_chart(tableau, x="date", y="surface_area_hectares", y_label="Surface (ha)")
+annees = st.slider("Nombre d'années à afficher", min_value=1, max_value=10, value=10)
+debut = pd.Timestamp.today() - pd.DateOffset(years=annees)
+st.line_chart(tableau[tableau["date"] >= debut], x="date", y="surface_area_hectares", y_label="Surface (ha)")
 st.caption(f"{len(serie)} mesures fiables (au moins 50 % de pixels visibles).")
 
 # Question 2 : surface actuelle vs moyenne du meme mois les annees precedentes
@@ -104,11 +106,22 @@ else:
 # ----- Partie « tous les lacs » -----
 st.header("Tous les lacs")
 
+# Carte des lacs surveilles
+lacs = requests.get(f"{API}/api/waterbodies").json()
+st.map(pd.DataFrame(lacs), size=20000)
+regions = ["Toutes"]
+for lac in lacs:
+    regions.append(lac["region"])
+
 # Question 3 : lacs en forte baisse
 st.subheader("Lacs en forte baisse (sécheresse)")
+region = st.selectbox("Région", regions)
 seuil_baisse = st.slider("Baisse minimale (%)", min_value=5, max_value=80, value=40)
 mois = st.slider("Comparer avec combien de mois plus tôt ?", min_value=12, max_value=108, value=12, step=12)
-reponse = requests.get(f"{API}/api/analytics/drought-risk", params={"seuil": seuil_baisse, "mois": mois})
+parametres = {"seuil": seuil_baisse, "mois": mois}
+if region != "Toutes":
+    parametres["region"] = region
+reponse = requests.get(f"{API}/api/analytics/drought-risk", params=parametres)
 lacs_en_baisse = reponse.json()["lacs"]
 
 if len(lacs_en_baisse) == 0:

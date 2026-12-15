@@ -46,6 +46,7 @@ Ingérer un seul lac sur une période : `python ingestion.py lake_der_001 2017-0
 
 | Question | Endpoint |
 |---|---|
+| Liste des lacs (carte) | `GET /api/waterbodies` |
 | 1. Évolution de la surface | `GET /api/waterbodies/{id}/surface-area` |
 | 2. Surface actuelle vs moyenne du même mois | `GET /api/waterbodies/{id}/vs-normal` |
 | 3. Lacs ayant perdu plus de X % en N mois | `GET /api/analytics/drought-risk` |
@@ -58,7 +59,7 @@ L'API lit uniquement Elasticsearch, jamais Sentinel Hub directement.
 ## Tests
 
 ```bash
-pytest test_api.py -v      # 27 tests (Elasticsearch doit être lancé)
+pytest test_api.py -v      # 32 tests (Elasticsearch doit être lancé)
 ```
 
 ## Fichiers
@@ -67,7 +68,8 @@ pytest test_api.py -v      # 27 tests (Elasticsearch doit être lancé)
 |---|---|
 | `docker-compose.yml`, `Dockerfile` | conteneurs Elasticsearch, Kibana et ingestion |
 | `setup_environment.sh` | installation automatique de l'environnement |
-| `lacs.py` | liste des lacs (rectangle de coordonnées) |
+| `lacs.py` | liste des lacs (région et rectangle de coordonnées) |
+| `base.py` | connexion à Elasticsearch, création de l'index, opérations de base (CRUD) |
 | `ingestion.py` | interroge Sentinel Hub, calcule la surface d'eau et l'enregistre dans Elasticsearch |
 | `main.py` | API FastAPI |
 | `test_api.py` | tests Pytest |

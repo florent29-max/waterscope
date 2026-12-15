@@ -1,11 +1,10 @@
 from datetime import date
 from fastapi import FastAPI, HTTPException
-from elasticsearch import Elasticsearch
 from sklearn.ensemble import IsolationForest
+from base import es, INDEX
 from lacs import LACS
 
 app = FastAPI(title="WaterScope API")
-es = Elasticsearch("http://localhost:9200")
 
 
 def lire_mesures(waterbody_id, visible_min, date_debut="2000-01-01", date_fin="2100-01-01"):
@@ -15,14 +14,13 @@ def lire_mesures(waterbody_id, visible_min, date_debut="2000-01-01", date_fin="2
         {"range": {"valid_pixel_ratio": {"gte": visible_min}}},
         {"range": {"timestamp": {"gte": date_debut, "lte": date_fin}}},
     ]
-    resultat = es.search(index="waterbody_stats", query={"bool": {"must": conditions}},
+    resultat = es.search(index=INDEX, query={"bool": {"must": conditions}},
                          sort=[{"timestamp": "asc"}], size=1000)
     mesures = []
     for document in resultat["hits"]["hits"]:
         source = document["_source"]
         mesures.append({
             "date": source["timestamp"][:10],
-            "annee": int(source["timestamp"][:4]),
             "mois": int(source["timestamp"][5:7]),
             "surface": source["surface_area_hectares"],
             "fiabilite": source["valid_pixel_ratio"],
@@ -47,6 +45,22 @@ def surfaces_du_mois(mesures, mois):
 @app.get("/")
 def accueil():
     return {"message": "Bienvenue sur l'API WaterScope"}
+
+
+# Liste des lacs, avec leur region et leur position (pour la carte)
+@app.get("/api/waterbodies")
+def liste_lacs():
+    lacs = []
+    for lac in LACS:
+        lon_min, lat_min, lon_max, lat_max = lac["bbox"]
+        lacs.append({
+            "waterbody_id": lac["id"],
+            "nom": lac["nom"],
+            "region": lac["region"],
+            "latitude": (lat_min + lat_max) / 2,
+            "longitude": (lon_min + lon_max) / 2,
+        })
+    return lacs
 
 
 # Question 1 : evolution de la surface d'un lac
@@ -90,34 +104,51 @@ def comparaison_normale(waterbody_id: str, visible_min: float = 0.5):
     }
 
 
-# Question 3 : lacs qui ont perdu plus de `seuil` % en `mois` mois
+# Question 3 : lacs qui ont perdu plus de `seuil` % en `mois` mois (dans une region si on la precise)
 # On compare les 3 derniers mois complets aux memes 3 mois, `mois` mois plus tot
 @app.get("/api/analytics/drought-risk")
-def risque_secheresse(seuil: float = 40.0, mois: int = 12, visible_min: float = 0.5):
-    aujourdhui = date.today()
+def risque_secheresse(seuil: float = 40.0, mois: int = 12, region: str = "", visible_min: float = 0.5):
+    identifiants = [lac["id"] for lac in LACS if region == "" or lac["region"] == region]
+    conditions = [
+        {"terms": {"waterbody_id": identifiants}},
+        {"range": {"valid_pixel_ratio": {"gte": visible_min}}},
+    ]
+
+    # Elasticsearch calcule la surface moyenne de chaque periode...
+    periodes = {
+        "date_range": {
+            "field": "timestamp",
+            "keyed": True,
+            "ranges": [
+                {"key": "ancien", "from": f"now-{mois + 3}M/M", "to": f"now-{mois}M/M"},
+                {"key": "recent", "from": "now-3M/M", "to": "now/M"},
+            ],
+        },
+        "aggs": {"moyenne": {"avg": {"field": "surface_area_hectares"}}},
+    }
+    # ... puis la variation en % entre les deux
+    variation_pct = {
+        "bucket_script": {
+            "buckets_path": {"ancien": "periodes['ancien']>moyenne", "recent": "periodes['recent']>moyenne"},
+            "script": "(params.recent - params.ancien) / params.ancien * 100",
+        }
+    }
+    par_lac = {
+        "terms": {"field": "waterbody_id", "size": 100},
+        "aggs": {"periodes": periodes, "variation": variation_pct},
+    }
+    resultat = es.search(index=INDEX, query={"bool": {"must": conditions}}, aggs={"par_lac": par_lac}, size=0)
+
     lacs = []
-    for lac in LACS:
-        anciennes = []
-        recentes = []
-        for mesure in lire_mesures(lac["id"], visible_min):
-            # Nombre de mois ecoules depuis cette mesure
-            age = (aujourdhui.year - mesure["annee"]) * 12 + aujourdhui.month - mesure["mois"]
-            if 1 <= age <= 3:
-                recentes.append(mesure["surface"])
-            if mois + 1 <= age <= mois + 3:
-                anciennes.append(mesure["surface"])
-
-        # Il faut des mesures dans les deux periodes (et pas de division par 0)
-        if len(recentes) == 0 or sum(anciennes) == 0:
-            continue
-
-        variation_pct = variation(moyenne(anciennes), moyenne(recentes))
-        if variation_pct <= -seuil:
+    for paquet in resultat["aggregations"]["par_lac"]["buckets"]:
+        # Pas de variation si une des deux periodes n'a aucune mesure
+        if "variation" in paquet and paquet["variation"]["value"] <= -seuil:
+            moyennes = paquet["periodes"]["buckets"]
             lacs.append({
-                "waterbody_id": lac["id"],
-                "surface_ancienne_ha": round(moyenne(anciennes), 1),
-                "surface_recente_ha": round(moyenne(recentes), 1),
-                "variation_pct": round(variation_pct, 1),
+                "waterbody_id": paquet["key"],
+                "surface_ancienne_ha": round(moyennes["ancien"]["moyenne"]["value"], 1),
+                "surface_recente_ha": round(moyennes["recent"]["moyenne"]["value"], 1),
+                "variation_pct": round(paquet["variation"]["value"], 1),
             })
     return {"seuil": seuil, "mois": mois, "nombre_lacs": len(lacs), "lacs": lacs}
 

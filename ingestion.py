@@ -1,10 +1,12 @@
 import os
 import sys
 import math
+import time
 import logging
+from datetime import date
 import requests
 from dotenv import load_dotenv
-from elasticsearch import Elasticsearch
+from base import creer_index, enregistrer_mesure
 from lacs import LACS
 
 # Utilisation : python ingestion.py                                       (tous les lacs)
@@ -21,9 +23,6 @@ logging.getLogger("elastic_transport").setLevel("WARNING")
 
 AUTH_URL = "https://identity.dataspace.copernicus.eu/auth/realms/CDSE/protocol/openid-connect/token"
 STATS_URL = "https://sh.dataspace.copernicus.eu/api/v1/statistics"
-
-# "localhost" sur le PC, "elasticsearch" dans le conteneur Docker
-es = Elasticsearch(f"http://{os.getenv('ES_HOST', 'localhost')}:9200")
 
 # Programme execute par Sentinel Hub sur chaque pixel : 1 = eau, 0 = pas d'eau
 EVALSCRIPT = """
@@ -48,14 +47,24 @@ function evaluatePixel(s) {
 """
 
 
+# Le token est garde en memoire et reutilise tant qu'il est valable
+token = None
+expiration = 0
+
+
 def obtenir_token():
+    global token, expiration
+    if time.time() < expiration:
+        return token
     reponse = requests.post(AUTH_URL, data={
         "client_id": os.getenv("SENTINEL_CLIENT_ID"),
         "client_secret": os.getenv("SENTINEL_CLIENT_SECRET"),
         "grant_type": "client_credentials",
     })
     reponse.raise_for_status()
-    return reponse.json()["access_token"]
+    token = reponse.json()["access_token"]
+    expiration = time.time() + reponse.json()["expires_in"] - 60   # 60 s de marge
+    return token
 
 
 def demander_statistiques(geometry, date_debut, date_fin):
@@ -98,24 +107,25 @@ def ingerer(lac, date_debut, date_fin):
         stats = mois["outputs"]["water"]["bands"]["B0"]["stats"]
         if stats["noDataCount"] == stats["sampleCount"]:
             continue   # aucun pixel visible ce mois-ci
-        date = mois["interval"]["from"]
+        debut_mois = mois["interval"]["from"]
         document = {
             "waterbody_id": lac["id"],
             "name": lac["nom"],
             "geometry": geometry,
-            "timestamp": date,
+            "timestamp": debut_mois,
             "surface_area_hectares": stats["mean"] * surface_zone_ha,
             "water_fraction": stats["mean"],
             "valid_pixel_ratio": 1 - stats["noDataCount"] / stats["sampleCount"],
         }
         # Meme identifiant = la mesure est remplacee, pas dupliquee
-        es.index(index="waterbody_stats", id=f"{lac['id']}_{date[:7]}", document=document)
+        enregistrer_mesure(f"{lac['id']}_{debut_mois[:7]}", document)
         nombre += 1
     logging.info(f"{lac['id']} : {nombre} mois enregistres")
 
 
-date_debut = "2024-10-01"
-date_fin = "2026-11-01"
+# Par defaut : de 2017 jusqu'au dernier mois complet
+date_debut = "2017-01-01"
+date_fin = date.today().replace(day=1).isoformat()
 if len(sys.argv) > 3:
     date_debut = sys.argv[2]
     date_fin = sys.argv[3]
@@ -126,6 +136,7 @@ if len(sys.argv) > 1:
 if len(lacs) == 0:
     logging.error(f"Lac {sys.argv[1]} introuvable dans lacs.py")
 
+creer_index()
 for lac in lacs:
     try:
         ingerer(lac, date_debut, date_fin)

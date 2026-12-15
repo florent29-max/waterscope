@@ -1,5 +1,7 @@
 from datetime import datetime
 from fastapi.testclient import TestClient
+import base
+import main
 from main import app
 
 client = TestClient(app)
@@ -199,3 +201,51 @@ def test_anomalies_dates_comme_la_serie():
         dates_serie.append(mesure["date"])
     for anomalie in anomalies:
         assert anomalie["date"] in dates_serie
+
+
+# --- Liste des lacs (carte) et region ---
+def test_liste_des_lacs():
+    lacs = client.get("/api/waterbodies").json()
+    assert len(lacs) == 5
+    for lac in lacs:
+        assert -90 <= lac["latitude"] <= 90
+        assert -180 <= lac["longitude"] <= 180
+
+
+def test_secheresse_par_region():
+    # seuil tres bas : tous les lacs de la region sont renvoyes
+    lacs = client.get(URL_SECHERESSE, params={"seuil": -1000, "region": "Grand Est"}).json()["lacs"]
+    assert len(lacs) == 1
+    assert lacs[0]["waterbody_id"] == "lake_der_001"
+
+
+# --- Secheresse avec des donnees simulees (sans Elasticsearch) ---
+def fausse_recherche(**parametres):
+    """Deux lacs inventes : l'un perd 50 %, l'autre 10 %."""
+    def paquet(nom, ancien, recent, variation):
+        moyennes = {"ancien": {"moyenne": {"value": ancien}}, "recent": {"moyenne": {"value": recent}}}
+        return {"key": nom, "periodes": {"buckets": moyennes}, "variation": {"value": variation}}
+
+    paquets = [paquet("lac_sec", 1000, 500, -50), paquet("lac_stable", 1000, 900, -10)]
+    return {"aggregations": {"par_lac": {"buckets": paquets}}}
+
+
+def test_secheresse_donnees_simulees(monkeypatch):
+    monkeypatch.setattr(main.es, "search", fausse_recherche)
+    donnees = client.get(URL_SECHERESSE).json()
+    assert donnees["nombre_lacs"] == 1
+    assert donnees["lacs"][0]["waterbody_id"] == "lac_sec"
+
+
+# --- Elasticsearch : sante et operations de base (CRUD) ---
+def test_sante_elasticsearch():
+    assert base.verifier_sante() in ["green", "yellow"]
+
+
+def test_crud_mesure():
+    base.enregistrer_mesure("test_001", {"waterbody_id": "test_001", "surface_area_hectares": 1000})
+    assert base.lire_mesure("test_001")["surface_area_hectares"] == 1000
+    base.modifier_mesure("test_001", {"surface_area_hectares": 2000})
+    assert base.lire_mesure("test_001")["surface_area_hectares"] == 2000
+    base.supprimer_mesure("test_001")
+    assert not base.es.exists(index=base.INDEX, id="test_001")
