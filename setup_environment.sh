@@ -20,7 +20,7 @@ fi
 
 # 2. Creer les dossiers du projet
 info "Creation des dossiers..."
-mkdir -p ./logs ./config
+mkdir -p ./logs
 
 # 3. Creer le fichier .env s'il n'existe pas
 if [ ! -f .env ]; then
@@ -32,11 +32,6 @@ SENTINEL_CLIENT_SECRET=your_client_secret_here
 
 # Elasticsearch
 ES_HOST=localhost
-ES_PORT=9200
-
-# Application
-LOG_LEVEL=INFO
-MAX_CLOUD_COVERAGE=20
 EOF
     chmod 600 .env
     echo "    Pensez a remplir .env avec vos identifiants."

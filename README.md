@@ -67,12 +67,10 @@ pytest test_api.py -v      # 27 tests (Elasticsearch doit être lancé)
 |---|---|
 | `docker-compose.yml`, `Dockerfile` | conteneurs Elasticsearch, Kibana et ingestion |
 | `setup_environment.sh` | installation automatique de l'environnement |
-| `sentinel.py` | connexion à Sentinel Hub et calcul de la surface d'eau |
 | `lacs.py` | liste des lacs (rectangle de coordonnées) |
-| `ingestion.py` | Sentinel Hub → Elasticsearch |
+| `ingestion.py` | interroge Sentinel Hub, calcule la surface d'eau et l'enregistre dans Elasticsearch |
 | `main.py` | API FastAPI |
 | `test_api.py` | tests Pytest |
 | `dashboard.py` | tableau de bord Streamlit |
-| `anomalies_essai.py` | premier essai de la détection d'anomalies |
 
 Plus de détails dans le [wiki](https://github.com/florent29-max/waterscope/wiki).

@@ -8,3 +8,6 @@ venv/
 logs/
 __pycache__/
 .pytest_cache/
+
+# Notes de travail locales
+CLAUDE.md

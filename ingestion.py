@@ -2,93 +2,132 @@ import os
 import sys
 import math
 import logging
+import requests
+from dotenv import load_dotenv
 from elasticsearch import Elasticsearch
-from sentinel import calculer_surfaces
 from lacs import LACS
 
-# Configuration des logs : a l'ecran ET dans logs/waterscope.log
+# Utilisation : python ingestion.py                                       (tous les lacs)
+#               python ingestion.py lake_der_001                          (un seul lac)
+#               python ingestion.py lake_der_001 2017-01-01 2024-10-01    (une periode, fin exclue)
+
+load_dotenv()   # lit les identifiants Sentinel Hub dans .env
 logging.basicConfig(
-    level=os.getenv("LOG_LEVEL"),
+    level="INFO",
     format="%(asctime)s [%(levelname)s] %(message)s",
-    handlers=[
-        logging.FileHandler("logs/waterscope.log"),
-        logging.StreamHandler(),
-    ],
+    handlers=[logging.FileHandler("logs/waterscope.log"), logging.StreamHandler()],
 )
-logging.getLogger("elastic_transport").setLevel(logging.WARNING)
+logging.getLogger("elastic_transport").setLevel("WARNING")
 
-# Periode par defaut : d'octobre 2024 a octobre 2026 inclus (DATE_FIN est exclue)
-DATE_DEBUT = "2024-10-01T00:00:00Z"
-DATE_FIN = "2026-11-01T00:00:00Z"
+AUTH_URL = "https://identity.dataspace.copernicus.eu/auth/realms/CDSE/protocol/openid-connect/token"
+STATS_URL = "https://sh.dataspace.copernicus.eu/api/v1/statistics"
 
-# Periode choisie a la main : python ingestion.py <id> 2017-01-01 2024-10-01
-if len(sys.argv) > 3:
-    DATE_DEBUT = sys.argv[2] + "T00:00:00Z"
-    DATE_FIN = sys.argv[3] + "T00:00:00Z"
+# "localhost" sur le PC, "elasticsearch" dans le conteneur Docker
+es = Elasticsearch(f"http://{os.getenv('ES_HOST', 'localhost')}:9200")
 
-# "localhost" sur ton PC, "elasticsearch" dans le conteneur Docker
-ES_HOST = os.getenv("ES_HOST", "localhost")
-es = Elasticsearch(f"http://{ES_HOST}:9200")
+# Programme execute par Sentinel Hub sur chaque pixel : 1 = eau, 0 = pas d'eau
+EVALSCRIPT = """
+//VERSION=3
+function setup() {
+  return {
+    input: [{ bands: ["B03", "B08", "SCL", "dataMask"] }],
+    output: [
+      { id: "water", bands: 1, sampleType: "UINT8" },
+      { id: "dataMask", bands: 1 }
+    ]
+  };
+}
+function evaluatePixel(s) {
+  let ndwi = (s.B03 - s.B08) / (s.B03 + s.B08 + 1e-6);
+  let clear = [4, 5, 6, 7].includes(s.SCL);
+  return {
+    water: [ndwi > 0.2 ? 1 : 0],
+    dataMask: [s.dataMask === 1 && clear ? 1 : 0]
+  };
+}
+"""
 
 
-def bbox_vers_polygone(bbox):
-    """Transforme [lon_min, lat_min, lon_max, lat_max] en polygone GeoJSON."""
-    lon_min, lat_min, lon_max, lat_max = bbox
-    return {
-        "type": "Polygon",
-        "coordinates": [[
-            [lon_min, lat_min],
-            [lon_max, lat_min],
-            [lon_max, lat_max],
-            [lon_min, lat_max],
-            [lon_min, lat_min],
-        ]],
+def obtenir_token():
+    reponse = requests.post(AUTH_URL, data={
+        "client_id": os.getenv("SENTINEL_CLIENT_ID"),
+        "client_secret": os.getenv("SENTINEL_CLIENT_SECRET"),
+        "grant_type": "client_credentials",
+    })
+    reponse.raise_for_status()
+    return reponse.json()["access_token"]
+
+
+def demander_statistiques(geometry, date_debut, date_fin):
+    """Demande a Sentinel Hub la fraction d'eau de la zone, mois par mois."""
+    demande = {
+        "input": {
+            "bounds": {"geometry": geometry},
+            "data": [{"type": "sentinel-2-l2a", "dataFilter": {"maxCloudCoverage": 20}}],
+        },
+        "aggregation": {
+            "timeRange": {"from": f"{date_debut}T00:00:00Z", "to": f"{date_fin}T00:00:00Z"},
+            "aggregationInterval": {"of": "P1M"},
+            "evalscript": EVALSCRIPT,
+            "resx": 0.001,
+            "resy": 0.001,
+        },
     }
+    entetes = {"Authorization": f"Bearer {obtenir_token()}"}
+    reponse = requests.post(STATS_URL, headers=entetes, json=demande)
+    reponse.raise_for_status()
+    return reponse.json()["data"]
 
 
-def surface_bbox_ha(bbox):
-    """Calcule la surface approximative du rectangle, en hectares."""
-    lon_min, lat_min, lon_max, lat_max = bbox
-    lat_moyenne = (lat_min + lat_max) / 2
-    largeur_km = (lon_max - lon_min) * 111.32 * math.cos(math.radians(lat_moyenne))
+def ingerer(lac, date_debut, date_fin):
+    """Calcule la surface d'eau du lac et l'enregistre dans Elasticsearch."""
+    lon_min, lat_min, lon_max, lat_max = lac["bbox"]
+    geometry = {"type": "Polygon", "coordinates": [[
+        [lon_min, lat_min], [lon_max, lat_min], [lon_max, lat_max], [lon_min, lat_max], [lon_min, lat_min],
+    ]]}
+
+    # Surface du rectangle : 1 degre = 111.32 km, et 1 km2 = 100 ha
+    largeur_km = (lon_max - lon_min) * 111.32 * math.cos(math.radians((lat_min + lat_max) / 2))
     hauteur_km = (lat_max - lat_min) * 111.32
-    return largeur_km * hauteur_km * 100   # 1 km2 = 100 ha
+    surface_zone_ha = largeur_km * hauteur_km * 100
 
-
-# Sans argument : tous les lacs. Avec un id (ex. lake_der_001) : seulement ce lac.
-lacs_a_traiter = LACS
-if len(sys.argv) > 1:
-    lacs_a_traiter = []
-    for lac in LACS:
-        if lac["id"] == sys.argv[1]:
-            lacs_a_traiter.append(lac)
-    if len(lacs_a_traiter) == 0:
-        logging.error(f"Lac {sys.argv[1]} introuvable dans lacs.py")
-
-for lac in lacs_a_traiter:
-    geometry = bbox_vers_polygone(lac["bbox"])
-    surface_zone = surface_bbox_ha(lac["bbox"])
-    logging.info(f"Debut de l'ingestion pour {lac['id']} (zone de {round(surface_zone)} ha)")
-
-    try:
-        mesures = calculer_surfaces(geometry, surface_zone, DATE_DEBUT, DATE_FIN)
-    except Exception as erreur:
-        logging.error(f"Echec pour {lac['id']} : {erreur}")
-        continue
-
-    for mesure in mesures:
+    nombre = 0
+    for mois in demander_statistiques(geometry, date_debut, date_fin):
+        if "error" in mois:
+            continue
+        stats = mois["outputs"]["water"]["bands"]["B0"]["stats"]
+        if stats["noDataCount"] == stats["sampleCount"]:
+            continue   # aucun pixel visible ce mois-ci
+        date = mois["interval"]["from"]
         document = {
             "waterbody_id": lac["id"],
             "name": lac["nom"],
             "geometry": geometry,
-            "timestamp": mesure["timestamp"],
-            "surface_area_hectares": mesure["surface_area_hectares"],
-            "water_fraction": mesure["water_fraction"],
-            "valid_pixel_ratio": mesure["valid_pixel_ratio"],
+            "timestamp": date,
+            "surface_area_hectares": stats["mean"] * surface_zone_ha,
+            "water_fraction": stats["mean"],
+            "valid_pixel_ratio": 1 - stats["noDataCount"] / stats["sampleCount"],
         }
-        mois = mesure["timestamp"][:7]
-        es.index(index="waterbody_stats", id=f"{lac['id']}_{mois}", document=document)
+        # Meme identifiant = la mesure est remplacee, pas dupliquee
+        es.index(index="waterbody_stats", id=f"{lac['id']}_{date[:7]}", document=document)
+        nombre += 1
+    logging.info(f"{lac['id']} : {nombre} mois enregistres")
 
-    logging.info(f"{lac['id']} : {len(mesures)} mois enregistres")
 
-logging.info("Ingestion terminee")
+date_debut = "2024-10-01"
+date_fin = "2026-11-01"
+if len(sys.argv) > 3:
+    date_debut = sys.argv[2]
+    date_fin = sys.argv[3]
+
+lacs = LACS
+if len(sys.argv) > 1:
+    lacs = [lac for lac in LACS if lac["id"] == sys.argv[1]]
+if len(lacs) == 0:
+    logging.error(f"Lac {sys.argv[1]} introuvable dans lacs.py")
+
+for lac in lacs:
+    try:
+        ingerer(lac, date_debut, date_fin)
+    except Exception as erreur:
+        logging.error(f"Echec pour {lac['id']} : {erreur}")
